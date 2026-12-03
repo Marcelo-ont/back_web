@@ -1,19 +1,11 @@
 services:
-  mongo:
-    image: mongo:7
-    restart: always
-    volumes:
-      - datos_mongo:/data/db
-
   back:
     build: .
     restart: always
     environment:
       PORT: 8000
-      MONGO_URI: mongodb://mongo:27017/bic
+      MONGO_URI: ${MONGO_URI}
       JWT_SECRET: ${JWT_SECRET:-cambia-esta-clave-secreta}
-    depends_on:
-      - mongo
 
   front:
     build: ../proyecto_final
@@ -30,5 +22,12 @@ services:
       - front
       - back
 
-volumes:
-  datos_mongo:
+  respaldo:
+    image: mongo:7
+    restart: always
+    environment:
+      MONGO_URI: ${MONGO_URI}
+    volumes:
+      - ./respaldo/respaldo.sh:/respaldo.sh:ro
+      - ./respaldos:/respaldos
+    entrypoint: ["/respaldo.sh"]

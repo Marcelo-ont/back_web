@@ -10,16 +10,16 @@ API del sistema de control de etiquetas de producción. Maneja el inicio de sesi
 | Tecnología | Para qué se usó |
 |---|---|
 | Node.js + Express | Servidor y rutas de la API |
-| MongoDB + Mongoose | Base de datos y modelos |
+| MongoDB Atlas + Mongoose | Base de datos en la nube (fuera del servidor) y modelos |
 | bcryptjs | Guardar las contraseñas cifradas |
 | jsonwebtoken (JWT) | Sesión del usuario y permisos por rol |
-| Docker + Docker Compose | 4 contenedores: proxy, front, back y base de datos |
+| Docker + Docker Compose | 4 contenedores: proxy, front, back y respaldo |
 
 ## Estructura
 
 ```
 back/
-├── server.js                 # Arranca Express, conecta Mongo y registra las rutas
+├── server.js                 # Arranca Express, conecta a Atlas y registra las rutas
 ├── config/db.js              # Conexión a MongoDB
 ├── middleware/auth.js        # Revisa el token y el rol del usuario
 ├── models/                   # Empleado, Pedido, Etiqueta y Bitacora
@@ -27,10 +27,10 @@ back/
 ├── utils/pedidos.js          # Siguiente caja, estatus del pedido y fechas
 ├── utils/usuariosIniciales.js# Crea los usuarios del equipo la primera vez
 ├── Dockerfile                # Imagen del backend
-├── docker-compose.yml        # Levanta proxy + front + back + mongo
+├── docker-compose.yml        # Levanta proxy + front + back + respaldo
 ├── docker-compose.dominio.yml# Ajustes para el dominio (nginx-proxy y red web)
 ├── proxy/nginx.conf          # Reparte /api al back y lo demás al front
-└── respaldo.sh               # Respaldo de la base de datos
+└── respaldo/respaldo.sh      # Respaldo diario de Atlas (contenedor respaldo)
 ```
 
 ## Reglas del negocio
@@ -80,15 +80,28 @@ Cambia esas contraseñas desde la pantalla **Empleados** después de entrar.
 
 ---
 
+## Base de datos: MongoDB Atlas
+
+La base **no** está en el servidor: es un servicio externo, un cluster gratuito **M0** de [MongoDB Atlas](https://www.mongodb.com/atlas) en AWS. El back se conecta con la variable `MONGO_URI` del archivo `.env`:
+
+```
+MONGO_URI=mongodb+srv://bic:CONTRASEÑA@cluster0.3bz44j0.mongodb.net/bic?retryWrites=true&w=majority
+```
+
+- El usuario `bic` de Atlas solo tiene permiso `readWrite` sobre la base `bic`.
+- En Atlas, *Network Access* debe permitir la IP del servidor.
+- La cadena se copia de Atlas en **Connect → Drivers**. La parte `/bic` antes del `?` es el nombre de la base.
+- El `.env` no se sube a GitHub porque tiene la contraseña.
+
 ## Tutorial: correrlo en tu computadora (sin Docker)
 
-Requisitos: Node.js 22 y MongoDB corriendo en `localhost:27017` (por ejemplo con `docker run -d -p 27017:27017 mongo:7`).
+Requisitos: Node.js 22 y la cadena `MONGO_URI` de Atlas (o un MongoDB local, por ejemplo `docker run -d -p 27017:27017 mongo:7` con `MONGO_URI=mongodb://localhost:27017/bic`).
 
 ```bash
 git clone https://github.com/Marcelo-ont/back_web.git back
 cd back
 npm install
-cp .env.example .env
+cp .env.example .env      # y pon tu MONGO_URI
 npm run dev
 ```
 
@@ -108,6 +121,7 @@ carpeta/
 git clone https://github.com/Marcelo-ont/back_web.git back
 git clone https://github.com/Marcelo-ont/proyecto_final_web.git proyecto_final
 cd back
+cp .env.example .env      # pon MONGO_URI y JWT_SECRET
 docker compose up -d --build
 ```
 
@@ -115,17 +129,17 @@ Abre http://localhost. Se levantan cuatro contenedores:
 
 | Contenedor | Qué es |
 |---|---|
-| `mongo` | Base de datos (los datos se guardan en el volumen `datos_mongo`) |
 | `back` | Esta API en el puerto 8000 (solo visible dentro de Docker) |
 | `front` | nginx que sirve la app de React ya compilada |
 | `proxy` | nginx en el puerto 80: la entrada de todo. Manda `/api` al back y lo demás al front |
+| `respaldo` | Imagen `mongo:7`: cada 24 horas hace un `mongodump` de Atlas en la carpeta `respaldos/` |
 
 Comandos útiles:
 
 ```bash
 docker compose ps          # ver los contenedores
 docker compose logs back   # ver los logs de la API
-docker compose down        # apagar todo (los datos se conservan)
+docker compose down        # apagar todo (los datos están en Atlas)
 ```
 
 ## Despliegue: https://pajedon.jorgeup.fun
@@ -133,9 +147,14 @@ docker compose down        # apagar todo (los datos se conservan)
 La app está en una instancia **EC2** (Ubuntu, `t3.micro`) que ya tenía **nginx-proxy** con **Let's Encrypt** en Docker. El dominio se administra en **Cloudflare**.
 
 ```
-Navegador ──► Cloudflare ──► nginx-proxy ──► proxy ──┬──► front  (React)
-              (https)        (instancia)    (nuestro)└──► back   (/api) ──► mongo
+                 ┌──────────────── instancia EC2 ────────────────┐
+Navegador ──► Cloudflare ──► nginx-proxy ──► proxy ──┬──► front   │
+              (https)                                └──► back ───┼──► MongoDB Atlas
+                             respaldo (cada 24 h) ────────────────┼──►   (fuera de AWS EC2)
+                 └────────────────────────────────────────────────┘
 ```
+
+La base de datos es un **servicio web externo** (MongoDB Atlas), fuera de la máquina virtual de AWS.
 
 - `nginx-proxy` ya ocupa los puertos 80 y 443 de la instancia, así que nuestro `proxy` **no publica puertos**: se conecta a la red de Docker `web` y se anuncia con `VIRTUAL_HOST=pajedon.jorgeup.fun`. Eso está en `docker-compose.dominio.yml`.
 - `HTTPS_METHOD=noredirect` evita un ciclo de redirecciones: Cloudflare (modo SSL *Flexible*) ya pone el https y le habla a la instancia por http.
@@ -154,8 +173,9 @@ mkdir -p ~/bic && cd ~/bic
 git clone https://github.com/Marcelo-ont/back_web.git back
 git clone https://github.com/Marcelo-ont/proyecto_final_web.git proyecto_final
 
-# 3. Clave del JWT y los dos archivos de compose en el .env
-echo "JWT_SECRET=$(openssl rand -hex 32)" > back/.env
+# 3. El .env: la cadena de Atlas, la clave del JWT y los dos archivos de compose
+echo 'MONGO_URI=mongodb+srv://bic:CONTRASEÑA@cluster0.3bz44j0.mongodb.net/bic?retryWrites=true&w=majority' > back/.env
+echo "JWT_SECRET=$(openssl rand -hex 32)" >> back/.env
 echo "COMPOSE_FILE=docker-compose.yml:docker-compose.dominio.yml" >> back/.env
 
 # 4. Levantar los 4 contenedores (5 a 10 minutos)
@@ -188,7 +208,7 @@ cd ~/bic/back && git pull && sudo docker compose up -d --build
 
 En una instancia sin nginx-proxy basta con `docker compose up -d --build` (sin `COMPOSE_FILE`): el `proxy` publica el puerto 80 y la app abre en `http://IP_PUBLICA`. Al lanzarla:
 
-- **Almacenamiento: 20 GiB.** Con los 8 GiB que vienen por defecto el disco se llena y Mongo no arranca.
+- **Almacenamiento: 20 GiB.** Las imágenes de Docker y la compilación del front llenan los 8 GiB que vienen por defecto.
 - En el grupo de seguridad, **permitir HTTP** (puerto 80).
 - Agregar el mismo swap de 2 GB.
 
@@ -203,17 +223,19 @@ sudo systemctl restart docker
 
 ## Respaldos diarios
 
-`respaldo.sh` guarda una copia de la base en `respaldos/bic-AAAA-MM-DD.archive`. Para que corra todos los días a las 2 a.m., en la instancia ejecuta `sudo crontab -e` y agrega:
-
-```
-0 2 * * * /home/ubuntu/bic/back/respaldo.sh
-```
-
-Para restaurar un respaldo:
+El contenedor `respaldo` (imagen `mongo:7`, script `respaldo/respaldo.sh`) hace un `mongodump` de Atlas **un minuto después de arrancar y luego cada 24 horas**. Las copias quedan en el servidor, en `respaldos/bic-AAAA-MM-DD.archive`, y las de más de 7 días se borran solas.
 
 ```bash
 cd ~/bic/back
-sudo docker compose exec -T mongo mongorestore --archive < respaldos/bic-AAAA-MM-DD.archive
+sudo docker compose logs respaldo     # "Respaldo guardado: ..."
+ls respaldos/                         # las copias
+```
+
+Para restaurar un respaldo en Atlas:
+
+```bash
+cd ~/bic/back
+sudo docker compose exec respaldo sh -c 'mongorestore --uri "$MONGO_URI" --archive=/respaldos/bic-AAAA-MM-DD.archive --gzip --drop'
 ```
 
 ## Equipo
