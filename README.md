@@ -13,7 +13,7 @@ API del sistema de control de etiquetas de producción. Maneja el inicio de sesi
 | MongoDB + Mongoose | Base de datos y modelos |
 | bcryptjs | Guardar las contraseñas cifradas |
 | jsonwebtoken (JWT) | Sesión del usuario y permisos por rol |
-| Docker + Docker Compose | Contenedores de front, back y base de datos |
+| Docker + Docker Compose | 4 contenedores: proxy, front, back y base de datos |
 
 ## Estructura
 
@@ -27,7 +27,9 @@ back/
 ├── utils/pedidos.js          # Siguiente caja, estatus del pedido y fechas
 ├── utils/usuariosIniciales.js# Crea los usuarios del equipo la primera vez
 ├── Dockerfile                # Imagen del backend
-├── docker-compose.yml        # Levanta mongo + back + front
+├── docker-compose.yml        # Levanta proxy + front + back + mongo
+├── docker-compose.dominio.yml# Ajustes para el dominio (nginx-proxy)
+├── proxy/nginx.conf          # Reparte /api al back y lo demás al front
 └── respaldo.sh               # Respaldo de la base de datos
 ```
 
@@ -109,13 +111,14 @@ cd back
 docker compose up -d --build
 ```
 
-Abre http://localhost. Se levantan tres contenedores:
+Abre http://localhost. Se levantan cuatro contenedores:
 
 | Contenedor | Qué es |
 |---|---|
 | `mongo` | Base de datos (los datos se guardan en el volumen `datos_mongo`) |
 | `back` | Esta API en el puerto 8000 (solo visible dentro de Docker) |
-| `front` | nginx en el puerto 80: sirve la app de React y manda `/api` al back |
+| `front` | nginx que sirve la app de React ya compilada |
+| `proxy` | nginx en el puerto 80: la entrada de todo. Manda `/api` al back y lo demás al front |
 
 Comandos útiles:
 
@@ -178,6 +181,17 @@ sudo fallocate -l 2G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapf
 sudo systemctl restart docker
 cd ~/back && sudo docker compose down --remove-orphans && sudo docker compose up -d
 ```
+
+## Dominio: pajedon.jorgeup.fun
+
+El dominio apunta (por Cloudflare) a una instancia que ya tiene **nginx-proxy** con Let's Encrypt en la red de Docker `web`. Ahí el contenedor `proxy` no publica el puerto 80; se anuncia a nginx-proxy con `VIRTUAL_HOST` (archivo `docker-compose.dominio.yml`):
+
+```bash
+cd ~/bic/back
+sudo docker compose -f docker-compose.yml -f docker-compose.dominio.yml up -d --build
+```
+
+`HTTPS_METHOD=noredirect` evita el ciclo de redirecciones con Cloudflare en modo SSL *Flexible*.
 
 ## Respaldos diarios
 

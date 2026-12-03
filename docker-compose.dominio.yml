@@ -1,0 +1,17 @@
+name: bic
+
+services:
+  proxy:
+    ports: !reset []
+    environment:
+      VIRTUAL_HOST: pajedon.jorgeup.fun
+      VIRTUAL_PORT: 80
+      LETSENCRYPT_HOST: pajedon.jorgeup.fun
+      HTTPS_METHOD: noredirect
+    networks:
+      - default
+      - web
+
+networks:
+  web:
+    external: true
