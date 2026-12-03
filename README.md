@@ -3,7 +3,7 @@
 API del sistema de control de etiquetas de producción. Maneja el inicio de sesión, los empleados, los pedidos importados y las etiquetas de cada caja.
 
 - **Frontend:** https://github.com/Marcelo-ont/proyecto_final_web
-- **Aplicación desplegada:** http://3.12.41.78
+- **Aplicación desplegada:** https://pajedon.jorgeup.fun
 
 ## Tecnologías
 
@@ -28,7 +28,7 @@ back/
 ├── utils/usuariosIniciales.js# Crea los usuarios del equipo la primera vez
 ├── Dockerfile                # Imagen del backend
 ├── docker-compose.yml        # Levanta proxy + front + back + mongo
-├── docker-compose.dominio.yml# Ajustes para el dominio (nginx-proxy)
+├── docker-compose.dominio.yml# Ajustes para el dominio (nginx-proxy y red web)
 ├── proxy/nginx.conf          # Reparte /api al back y lo demás al front
 └── respaldo.sh               # Respaldo de la base de datos
 ```
@@ -128,49 +128,69 @@ docker compose logs back   # ver los logs de la API
 docker compose down        # apagar todo (los datos se conservan)
 ```
 
-## Tutorial: desplegar en AWS EC2
+## Despliegue: https://pajedon.jorgeup.fun
 
-1. **Lanzar la instancia:** consola de AWS → EC2 → *Lanzar instancia*:
-   - **Imagen:** Ubuntu Server 24.04 LTS.
-   - **Tipo:** `t3.micro` (capa gratuita).
-   - **Par de claves:** *Continuar sin un par de claves* (para entrar se usa *EC2 Instance Connect* desde el navegador).
-   - **Red:** permitir **SSH** y marcar **Permitir el tráfico de HTTP desde Internet**.
-   - **Almacenamiento: 20 GiB.** Con los 8 GiB que vienen por defecto el disco se llena y Mongo no arranca.
-2. **Detalles avanzados → Datos de usuario:** pegar este script, que instala todo al arrancar:
-   ```bash
-   #!/bin/bash
-   fallocate -l 2G /swapfile
-   chmod 600 /swapfile
-   mkswap /swapfile
-   swapon /swapfile
-   echo '/swapfile none swap sw 0 0' >> /etc/fstab
+La app está en una instancia **EC2** (Ubuntu, `t3.micro`) que ya tenía **nginx-proxy** con **Let's Encrypt** en Docker. El dominio se administra en **Cloudflare**.
 
-   curl -fsSL https://get.docker.com | sh
-   usermod -aG docker ubuntu
+```
+Navegador ──► Cloudflare ──► nginx-proxy ──► proxy ──┬──► front  (React)
+              (https)        (instancia)    (nuestro)└──► back   (/api) ──► mongo
+```
 
-   cd /home/ubuntu
-   git clone https://github.com/Marcelo-ont/back_web.git back
-   git clone https://github.com/Marcelo-ont/proyecto_final_web.git proyecto_final
-   echo "JWT_SECRET=$(openssl rand -hex 32)" > back/.env
-   chown -R ubuntu:ubuntu back proyecto_final
+- `nginx-proxy` ya ocupa los puertos 80 y 443 de la instancia, así que nuestro `proxy` **no publica puertos**: se conecta a la red de Docker `web` y se anuncia con `VIRTUAL_HOST=pajedon.jorgeup.fun`. Eso está en `docker-compose.dominio.yml`.
+- `HTTPS_METHOD=noredirect` evita un ciclo de redirecciones: Cloudflare (modo SSL *Flexible*) ya pone el https y le habla a la instancia por http.
 
-   cd back
-   docker compose up -d --build
-   ```
-   El swap de 2 GB es necesario porque la `t3.micro` solo tiene 1 GB de RAM.
-3. **Lanzar** y esperar unos **10 minutos** a que el script termine.
-4. Abrir `http://IP_PUBLICA` en el navegador (con **http**, no https).
+### Instalarlo en la instancia
 
-Para revisar o actualizar, entra con **Conectar → EC2 Instance Connect**:
+Entra con **EC2 → Conectar → EC2 Instance Connect**:
 
 ```bash
-cd ~/back && sudo docker compose ps          # estado de los contenedores
-sudo docker compose logs back --tail 20      # logs de la API
-df -h /                                      # espacio en disco
+# 1. Swap de 2 GB (la t3.micro solo tiene 1 GB de RAM y la compilación se traba sin él)
+sudo fallocate -l 2G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile
+echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
 
-cd ~/proyecto_final && git pull              # actualizar después de un cambio
-cd ~/back && git pull && sudo docker compose up -d --build
+# 2. Descargar los dos repos, uno al lado del otro
+mkdir -p ~/bic && cd ~/bic
+git clone https://github.com/Marcelo-ont/back_web.git back
+git clone https://github.com/Marcelo-ont/proyecto_final_web.git proyecto_final
+
+# 3. Clave del JWT y los dos archivos de compose en el .env
+echo "JWT_SECRET=$(openssl rand -hex 32)" > back/.env
+echo "COMPOSE_FILE=docker-compose.yml:docker-compose.dominio.yml" >> back/.env
+
+# 4. Levantar los 4 contenedores (5 a 10 minutos)
+cd ~/bic/back
+sudo docker compose up -d --build
 ```
+
+Con `COMPOSE_FILE` en el `.env`, cualquier `docker compose` dentro de `~/bic/back` usa los dos archivos sin escribir `-f`.
+
+Si otro contenedor de la instancia ya usaba el mismo dominio, hay que detenerlo para que nginx-proxy no reparta las visitas entre los dos:
+
+```bash
+sudo docker stop NOMBRE && sudo docker update --restart=no NOMBRE
+```
+
+### Revisar y actualizar
+
+```bash
+cd ~/bic/back
+sudo docker compose ps                     # los 4 contenedores
+sudo docker compose logs back --tail 20    # logs de la API
+curl -H "Host: pajedon.jorgeup.fun" http://localhost/api/   # debe responder {"ok":true}
+
+# después de un cambio en GitHub
+cd ~/bic/proyecto_final && git pull
+cd ~/bic/back && git pull && sudo docker compose up -d --build
+```
+
+### Sin dominio (instancia nueva)
+
+En una instancia sin nginx-proxy basta con `docker compose up -d --build` (sin `COMPOSE_FILE`): el `proxy` publica el puerto 80 y la app abre en `http://IP_PUBLICA`. Al lanzarla:
+
+- **Almacenamiento: 20 GiB.** Con los 8 GiB que vienen por defecto el disco se llena y Mongo no arranca.
+- En el grupo de seguridad, **permitir HTTP** (puerto 80).
+- Agregar el mismo swap de 2 GB.
 
 Si el disco se llenó (`no space left on device`): agranda el volumen en *EC2 → Volúmenes → Modificar volumen* y luego:
 
@@ -179,32 +199,21 @@ sudo swapoff /swapfile && sudo rm /swapfile
 sudo growpart /dev/nvme0n1 1 && sudo resize2fs /dev/nvme0n1p1
 sudo fallocate -l 2G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile
 sudo systemctl restart docker
-cd ~/back && sudo docker compose down --remove-orphans && sudo docker compose up -d
 ```
-
-## Dominio: pajedon.jorgeup.fun
-
-El dominio apunta (por Cloudflare) a una instancia que ya tiene **nginx-proxy** con Let's Encrypt en la red de Docker `web`. Ahí el contenedor `proxy` no publica el puerto 80; se anuncia a nginx-proxy con `VIRTUAL_HOST` (archivo `docker-compose.dominio.yml`):
-
-```bash
-cd ~/bic/back
-sudo docker compose -f docker-compose.yml -f docker-compose.dominio.yml up -d --build
-```
-
-`HTTPS_METHOD=noredirect` evita el ciclo de redirecciones con Cloudflare en modo SSL *Flexible*.
 
 ## Respaldos diarios
 
-`respaldo.sh` guarda una copia de la base en `respaldos/bic-AAAA-MM-DD.archive`. Para que corra todos los días a las 2 a.m., en la instancia ejecuta `crontab -e` y agrega:
+`respaldo.sh` guarda una copia de la base en `respaldos/bic-AAAA-MM-DD.archive`. Para que corra todos los días a las 2 a.m., en la instancia ejecuta `sudo crontab -e` y agrega:
 
 ```
-0 2 * * * /home/ubuntu/back/respaldo.sh
+0 2 * * * /home/ubuntu/bic/back/respaldo.sh
 ```
 
 Para restaurar un respaldo:
 
 ```bash
-docker compose exec -T mongo mongorestore --archive < respaldos/bic-AAAA-MM-DD.archive
+cd ~/bic/back
+sudo docker compose exec -T mongo mongorestore --archive < respaldos/bic-AAAA-MM-DD.archive
 ```
 
 ## Equipo
