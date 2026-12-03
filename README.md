@@ -3,7 +3,7 @@
 API del sistema de control de etiquetas de producción. Maneja el inicio de sesión, los empleados, los pedidos importados y las etiquetas de cada caja.
 
 - **Frontend:** https://github.com/Marcelo-ont/proyecto_final_web
-- **Aplicación desplegada:** _(pegar aquí la IP o dominio de EC2)_
+- **Aplicación desplegada:** http://3.12.41.78
 
 ## Tecnologías
 
@@ -25,7 +25,7 @@ back/
 ├── models/                   # Empleado, Pedido, Etiqueta y Bitacora
 ├── routes/                   # auth, empleados, pedidos y etiquetas
 ├── utils/pedidos.js          # Siguiente caja, estatus del pedido y fechas
-├── utils/usuariosIniciales.js# Crea un administrador y un operador la primera vez
+├── utils/usuariosIniciales.js# Crea los usuarios del equipo la primera vez
 ├── Dockerfile                # Imagen del backend
 ├── docker-compose.yml        # Levanta mongo + back + front
 └── respaldo.sh               # Respaldo de la base de datos
@@ -68,10 +68,11 @@ Todas empiezan con `/api` y, excepto el login, necesitan el encabezado `Authoriz
 
 La primera vez que arranca con la base vacía crea:
 
-| Número | Contraseña | Rol |
-|---|---|---|
-| 1 | `admin123` | Administrador |
-| 2 | `operador123` | Operador |
+| Número | Nombre | Contraseña | Rol |
+|---|---|---|---|
+| 1 | Marcelo | `admin123` | Administrador |
+| 2 | Massimo | `operador123` | Operador |
+| 3 | Wyatt | `operador123` | Operador |
 
 Cambia esas contraseñas desde la pantalla **Empleados** después de entrar.
 
@@ -126,34 +127,56 @@ docker compose down        # apagar todo (los datos se conservan)
 
 ## Tutorial: desplegar en AWS EC2
 
-1. **Crear la instancia:** en la consola de AWS → EC2 → *Launch instance*. Ubuntu 24.04, tipo `t2.micro` o `t3.small`, crea o elige un *key pair*.
-2. **Abrir puertos:** en el *Security group* permite **SSH (22)** desde tu IP y **HTTP (80)** desde cualquier lugar.
-3. **Conectarse:**
+1. **Lanzar la instancia:** consola de AWS → EC2 → *Lanzar instancia*:
+   - **Imagen:** Ubuntu Server 24.04 LTS.
+   - **Tipo:** `t3.micro` (capa gratuita).
+   - **Par de claves:** *Continuar sin un par de claves* (para entrar se usa *EC2 Instance Connect* desde el navegador).
+   - **Red:** permitir **SSH** y marcar **Permitir el tráfico de HTTP desde Internet**.
+   - **Almacenamiento: 20 GiB.** Con los 8 GiB que vienen por defecto el disco se llena y Mongo no arranca.
+2. **Detalles avanzados → Datos de usuario:** pegar este script, que instala todo al arrancar:
    ```bash
-   ssh -i tu-llave.pem ubuntu@IP_PUBLICA
-   ```
-4. **Instalar Docker:**
-   ```bash
-   curl -fsSL https://get.docker.com | sudo sh
-   sudo usermod -aG docker ubuntu
-   exit
-   ```
-   Vuelve a conectarte con `ssh` para que tome el permiso.
-5. **Clonar y levantar:**
-   ```bash
+   #!/bin/bash
+   fallocate -l 2G /swapfile
+   chmod 600 /swapfile
+   mkswap /swapfile
+   swapon /swapfile
+   echo '/swapfile none swap sw 0 0' >> /etc/fstab
+
+   curl -fsSL https://get.docker.com | sh
+   usermod -aG docker ubuntu
+
+   cd /home/ubuntu
    git clone https://github.com/Marcelo-ont/back_web.git back
    git clone https://github.com/Marcelo-ont/proyecto_final_web.git proyecto_final
+   echo "JWT_SECRET=$(openssl rand -hex 32)" > back/.env
+   chown -R ubuntu:ubuntu back proyecto_final
+
    cd back
-   echo "JWT_SECRET=$(openssl rand -hex 32)" > .env
    docker compose up -d --build
    ```
-6. Abre `http://IP_PUBLICA` en el navegador.
+   El swap de 2 GB es necesario porque la `t3.micro` solo tiene 1 GB de RAM.
+3. **Lanzar** y esperar unos **10 minutos** a que el script termine.
+4. Abrir `http://IP_PUBLICA` en el navegador (con **http**, no https).
 
-Para actualizar después de un cambio:
+Para revisar o actualizar, entra con **Conectar → EC2 Instance Connect**:
 
 ```bash
-cd ~/proyecto_final && git pull
-cd ~/back && git pull && docker compose up -d --build
+cd ~/back && sudo docker compose ps          # estado de los contenedores
+sudo docker compose logs back --tail 20      # logs de la API
+df -h /                                      # espacio en disco
+
+cd ~/proyecto_final && git pull              # actualizar después de un cambio
+cd ~/back && git pull && sudo docker compose up -d --build
+```
+
+Si el disco se llenó (`no space left on device`): agranda el volumen en *EC2 → Volúmenes → Modificar volumen* y luego:
+
+```bash
+sudo swapoff /swapfile && sudo rm /swapfile
+sudo growpart /dev/nvme0n1 1 && sudo resize2fs /dev/nvme0n1p1
+sudo fallocate -l 2G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile
+sudo systemctl restart docker
+cd ~/back && sudo docker compose down --remove-orphans && sudo docker compose up -d
 ```
 
 ## Respaldos diarios

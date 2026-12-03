@@ -16,7 +16,7 @@ function registrar(req, accion, etiqueta, detalle = "") {
     accion,
     folio: etiqueta.folio,
     empleado: req.usuario.numero,
-    empleadoNombre: `${req.usuario.nombre} ${req.usuario.apellido}`,
+    empleadoNombre: `${req.usuario.nombre} ${req.usuario.apellido || ""}`.trim(),
     detalle,
   });
 }
@@ -65,7 +65,7 @@ router.post("/", soloRol("operador"), async (req, res) => {
     caja: siguiente.caja,
     piezas: siguiente.piezas,
     empleado: req.usuario.numero,
-    empleadoNombre: `${req.usuario.nombre} ${req.usuario.apellido}`,
+    empleadoNombre: `${req.usuario.nombre} ${req.usuario.apellido || ""}`.trim(),
     turno: req.usuario.turno,
   });
 
