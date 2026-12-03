@@ -1,0 +1,27 @@
+services:
+  mongo:
+    image: mongo:7
+    restart: always
+    volumes:
+      - datos_mongo:/data/db
+
+  back:
+    build: .
+    restart: always
+    environment:
+      PORT: 8000
+      MONGO_URI: mongodb://mongo:27017/bic
+      JWT_SECRET: ${JWT_SECRET:-cambia-esta-clave-secreta}
+    depends_on:
+      - mongo
+
+  front:
+    build: ../proyecto_final
+    restart: always
+    ports:
+      - "80:80"
+    depends_on:
+      - back
+
+volumes:
+  datos_mongo:
